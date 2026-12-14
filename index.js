@@ -1,9 +1,9 @@
 // ══════════════════════════════════════════════════════════════
 // §HEADER
 // Worker: order-printer-worker  (ecommoda-dev)
-// EcomModa — Order Printer (v2.8.3)
-// skills: worker-builder v3.7.0 · constants v3.1.0 · order-lifecycle v1.3.0 ·
-//         bosta-api-helper — 07-09-2026
+// EcomModa — Order Printer (v2.12.0)
+// skills: worker-builder v4.5.0 · constants v6.4.0 · order-lifecycle v1.18.0 ·
+//         bosta-api-helper — 14-12-2026
 //
 // Account: 762c353004e8472b20261fba273bfe8d
 // Subdomain: order-printer-worker.ecommoda-dev.workers.dev
@@ -28,6 +28,18 @@
 //   POST ?action=verify_employee · GET ?action=log_logout · GET ?action=get_employees
 //   GET  ?action=get_logs · get_logs_count · get_logs_export
 //   GET  ?action=diag · get_config
+//
+// CHANGES (v2.12.0) — شكل صف `metafields_change` بقى زي `order_status`/`order_cancel`
+//   (بلاغ ORDER-PRINTER-ZONE-REASSIGN-SOURCETOOL-ISSUE، 14-12-2026):
+//   - 🟡 صف تغيير الحالة (S1 → `manual_status` · S2 → `status_2_r_e`) بقى فيه
+//     `extra.sourceTool = 'order_printer'` + `newValue` (= `value_after`) +
+//     `workerTimestamp` في أول مستوى. قبل كده الصف كان من غير `sourceTool`،
+//     فـ Rule 9 (order-lifecycle) كانت بتعدّيه كأنه صف Flow وبتعد كل طباعة
+//     مرتين (13,662 صف 03-09 → 14-12-2026؛ ديسمبر 2,118/2,118 ليهم توأم Flow).
+//   - `source` و`metafieldKey` و`printType` فضلوا زي ما هم (توافق رجوعي)،
+//     و`employee` و`value_before`/`value_after` ما اتغيّروش.
+//   - الصفوف القديمة بتتصحّح بـ UPDATE واحد — `fix-order-printer-sourcetool.sql`.
+//   - ✅ صفر تغيير في منطق تشغيلي: نفس الكتابة على شوبيفاي ونفس شروط الكتابة في D1.
 //
 // CHANGES (v2.8.3) — الحارس الديناميكي لقيم اللوج (الطبقة ٥ — worker-builder
 // Step 7-ج) + check-log-values.mjs المصلَّح (كان بيدوّر على `type:` بنقطتين
@@ -254,7 +266,7 @@
 // §CONSTANTS
 // ══════════════════════════════════════════════════════════════
 const TOOL_NAME      = 'order_printer';
-const WORKER_VERSION = '2.11.0';
+const WORKER_VERSION = '2.12.0';
 
 const DATE_FROM   = '2026-04-01';
 
@@ -2298,7 +2310,18 @@ async function handleTrack(request, env) {
         valueBefore: statusChange.before,
         valueAfter:  statusChange.after,
         notes:       `${type}: ${statusChange.before ?? '(فاضية)'} → ${statusChange.after} (طباعة الفاتورة)`,
-        extra:       { source: TOOL_NAME, metafieldKey: type === 'S2' ? 'status_2_r_e' : 'manual_status', printType: type },
+        // ⚠️ `sourceTool` + `metafieldKey` + `newValue` في أول مستوى — نفس شكل
+        //    `order_status`/`order_cancel`. Rule 9 (order-lifecycle) بتعتمد على
+        //    `sourceTool` عشان تفرّق صف الأداة عن صف Flow؛ من غيره الطباعة بتتعد
+        //    مرتين. `source` فاضل للتوافق الرجوعي.
+        extra:       {
+          sourceTool:      TOOL_NAME,
+          metafieldKey:    type === 'S2' ? 'status_2_r_e' : 'manual_status',
+          newValue:        statusChange.after,
+          workerTimestamp: new Date().toISOString(),
+          source:          TOOL_NAME,
+          printType:       type,
+        },
       });
     } catch (e) {
       statusLogged = false;

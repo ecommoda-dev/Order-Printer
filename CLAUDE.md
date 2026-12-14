@@ -4,11 +4,11 @@
 
 > 🗑️ **18-11-2026 — الواجهة المستقلة (`index.html`) اتحذفت بقرار أحمد.** الريبو بقى **Worker فقط**، والواجهة الوحيدة `Order-Printer.html` في `Warehouse-Operations-Center`. رابط GitHub Pages القديم بيدّي `404` **بلا إعادة توجيه**، ومفيش نقطة رجوع مستقلة. ⚠️ أي ذكر تحت لـ«الواجهة المستقلة» / `index.html` / «نقطة رجوع» / «مجمّدة» بيوصف الوضع **قبل الحذف** (تاريخي) — وأي تعديل واجهة بيتعمل في الهب بس.
 
-![version](https://img.shields.io/badge/worker-v2.11.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
+![version](https://img.shields.io/badge/worker-v2.12.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
 
 **بتعمل إيه:** الموظف بيسجّل دخول بـ PIN، بيختار أوردرات جاهزة للطباعة (S1 عادي · S2 استبدال/استرجاع)، بيطبع فواتيرها، والأداة بتسجّل الطباعة باسمه وبتحدّث حالة الأوردر لـ `Ready`.
 **مين بيستخدمها:** مخزن
-**الإصدار:** Worker `v2.11.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
+**الإصدار:** Worker `v2.12.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
 
 > 🔴 **الواجهة المستقلة `index.html` مجمّدة على قاهرة+جيزة** (قرار أحمد
 > 07-09-2026). قناة بوسطة اتضافت في **الهب بس** (`Warehouse-Operations-Center/print.html`).
@@ -57,6 +57,15 @@
 tool  : order_printer      · type : S1 · S2 · AWB · not_found · login · logout
 tool  : metafields_change  · type : update      ← الأداة بقت كاتب تاني تحت الصف ده
 ```
+
+✅ **شكل `extra` في صف `metafields_change` (من v2.12.0 — 14-12-2026):**
+`{ sourceTool: 'order_printer', metafieldKey: 'manual_status' | 'status_2_r_e', newValue, workerTimestamp, source: 'order_printer', printType: 'S1' | 'S2' }`
+— نفس شكل `order_status` و`order_cancel`. 🔴 **قبل v2.12.0** الصف كان من غير `sourceTool`/`newValue`،
+فـ Rule 9 (`ecommoda-order-lifecycle`) كانت بتعدّيه كأنه صف Flow وبتعد كل طباعة **مرتين**
+(13,662 صف 03-09 → 14-12-2026، ديسمبر 2,118/2,118 ليهم توأم Flow خلال 180 ث). الصفوف القديمة
+اتصحّحت في مكانها بـ `fix-order-printer-sourcetool.sql` بعد نشر v2.12.0 وبعد Time Travel bookmark.
+⚠️ `source` فاضل للتوافق — أي جرد لازم يقرا `COALESCE(sourceTool, source)`.
+الأداة هي الكاتب الوحيد اللي بيسجّل `Confirmed → Ready` بموظف و`value_before` — صفها هو اللي بيتساب لما الـ dedupe يختار.
 
 > 🔴 **`AWB` و`not_found` جداد في v2.5.0 ولسه ما اتسجّلوش في
 > `ecommoda-constants` §7** — بند مفتوح تحت، ولازم يتقفل.
@@ -851,12 +860,12 @@ git show 0f99338:Indexv-iframe.html
 
 | المهارة | الإصدار وقت آخر تعديل |
 |---|---|
-| ecommoda-worker-builder | v3.7.0 (الحارس الديناميكي لقيم اللوج — Step 7-ج) |
-| ecommoda-html-builder | v6.3.0 |
-| ecommoda-order-lifecycle | v1.3.0 |
-| ecommoda-constants | v3.1.0 (`log_value_alerts` §2) |
+| ecommoda-worker-builder | v4.5.0 |
+| ecommoda-order-lifecycle | v1.18.0 (Rule 9 — شكل صف `metafields_change`) |
+| ecommoda-constants | v6.4.0 |
 
-آخر مطابقة: 22-09-2026 · `index.js` v2.8.3 · `index.html` v3.5.1 (**مجمّدة على قاهرة+جيزة**)
+آخر مطابقة: 14-12-2026 · `index.js` v2.12.0 (الواجهة المستقلة اتحذفت 18-11-2026 — مفيش `index.html` هنا)
+🔴 معلّقة: — لا شيء
 
 ## مسائل مفتوحة
 
@@ -1032,8 +1041,7 @@ backoff على فشل شبكة/٤٢٩/٥xx، بدل محاولة واحدة بس
 - ~~**R12** — `compatibility_date` غير موحّد~~ — اتحرّك لـ 2026-09-03 بعد فحص
   الأعلام على الكود الفعلي (القسم فوق). **مش** «فاتساب» زي ما كان مكتوب هنا.
 
-آخر تحديث: 22-09-2026 — v2.8.3 (الحارس الديناميكي لقيم اللوج + استبدال
-`check-log-values.mjs` بالنسخة المصلَّحة — `ecommoda-worker-builder` v3.7.0
-Step 7-ج)
+آخر تحديث: 14-12-2026 — v2.12.0 (صف `metafields_change` بقى فيه `sourceTool` +
+`newValue` + `workerTimestamp` — إصلاح ازدواج العدّ، Rule 9)
 
 </div>
