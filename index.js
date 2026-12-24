@@ -1,9 +1,9 @@
 // ══════════════════════════════════════════════════════════════
 // §HEADER
 // Worker: order-printer-worker  (ecommoda-dev)
-// EcomModa — Order Printer (v2.14.0)
+// EcomModa — Order Printer (v2.15.0)
 // skills: worker-builder v4.5.0 · constants v6.4.0 · order-lifecycle v1.18.0 ·
-//         bosta-api-helper — 24-12-2026
+//         bosta-api-helper — 24-12-2026 (v2.15.0: worker-builder v4.5.0)
 //
 // Account: 762c353004e8472b20261fba273bfe8d
 // Subdomain: order-printer-worker.ecommoda-dev.workers.dev
@@ -18,6 +18,8 @@
 // Endpoints — path routing (أدوات الأداة) + ?action= (المشترك القياسي):
 //   POST /orders              → أوردرات S1 + S2 الجاهزة للطباعة
 //   POST /lookup              → أوردر **واحد** بعينه مهما كانت حالته (إعادة طباعة)
+//   POST /lookup-many         → (v2.15.0) عدة أوردرات بالـ id + الماكينة — تاب «إعادة طباعة» وفحص ما قبل الإعادة
+//   POST ?action=hold_acquire · hold_release · GET ?action=hold_list  → (v2.15.0) حجز الأوردر أثناء انتظار تأكيد الطباعة
 //   POST /invoice             → بيانات فاتورة أوردر واحد
 //   POST /precheck-whereabouts → (v2.10.0) فحص عهدة الطرد (`package_whereabouts_s1/_s2` حسب الماكينة) قبل الطباعة — قراءة بحتة
 //   POST /track               → تسجيل الطباعة + تاج + ميتافيلد الوقت + الحالة Ready
@@ -199,6 +201,18 @@
 //     بالحرف** وبيعدّي على نفس بوابة الواجهة، فغياب `channel` كان معناه إن
 //     أوردر بوسطة في كارت إعادة الطباعة يتطبعله **فاتورة بدل بوليصة**.
 //
+// CHANGES (v2.15.0 · قرار أحمد 24-12-2026 — التسجيل بعد تأكيد الطباعة):
+//   - 🔴 §PRINT-HOLDS — جدول D1 جديد `print_holds` (بيتعمل تلقائيًا أول استخدام).
+//     الأوردر اللي مستني تأكيد على جهاز بيظهر على التاني «جاري الطباعة على جهاز آخر».
+//     صلاحية الحجز ٣٠ دقيقة، والمنتهي من غير تأكيد بيرجع `expired:true` (تحذير مش قفل).
+//     ⚠️ مش صف في `logs` ومفيش قيمة `type` جديدة.
+//   - 🔴 `/track` بقى بياخد `expectedStatus` · `reprint` · `holdId` اختيارية. التأكيد
+//     بيتأخر دقايق عن الطباعة، فلو الحالة اتغيّرت في النص **مفيش أي كتابة**
+//     (`skipped: status_changed|unverified|held_elsewhere|packed`). ده كمان بيقفل
+//     `Shipped → Ready` من إعادة الطباعة. من غير الحقول دي السلوك زي v2.14.0.
+//   - `/lookup-many` — صفوف بنفس شكل `/orders` لأوردرات بعينها (تاب «إعادة طباعة»).
+//   - `/orders` بيرجّع `hold` لكل صف (+ `holdsError` لو قراءة الحجز فشلت).
+//
 // CHANGES (v2.4.0):
 //   - 🔴 `POST /lookup` — أوردر **واحد** بعينه (بالـ id أو بالاسم) مهما كانت
 //     حالته، بنفس شكل صف `/orders` بالظبط. السبب: `/orders` بيفلتر على
@@ -281,7 +295,7 @@
 // §CONSTANTS
 // ══════════════════════════════════════════════════════════════
 const TOOL_NAME      = 'order_printer';
-const WORKER_VERSION = '2.14.0';
+const WORKER_VERSION = '2.15.0';
 
 const DATE_FROM   = '2026-04-01';
 
@@ -1434,8 +1448,12 @@ async function handleOrders(request, env) {
     }
   }
 
+  // §PRINT-HOLDS — فشل القراءة **مايوقّفش الطابور**: الحجز الفعلي بيتأكد وقت الطباعة.
+  const holdsError = await attachHolds(env, allOrders);
+
   return json({
     ok:           true,
+    holdsError,
     orders:       allOrders,
     total:        allOrders.length,
     zoneExcluded,
@@ -1511,14 +1529,15 @@ const LOOKUP_BY_NAME_QUERY = `
 //    ده حصل فعلاً: `/orders` أخد `channel`/`zoneKnown` في v2.5.0، والصف ده
 //    فضل من غيرهم لحظة — فأوردر بوسطة في كارت إعادة الطباعة كان هيتقري
 //    «بلا قناة» ويتطبعله **فاتورة بدل بوليصة**، من غير أي خطأ.
-function shapeLookupOrder(node) {
+function shapeLookupOrder(node, forcedType = null) {
   const s1Status = node.manual_status?.value || null;
   const s2Status = node.status_2_r_e?.value  || null;
 
   // 🔴 النوع من `S2_PRINTABLE_VALUES` مش من `S2_CONFIRMED_VALUES` — أوردر
   //    إعادة الطباعة بالتعريف **عدّى** مرحلة الطباعة، فحالته `Ready` مش
   //    `Confirmed + …`. القايمة المؤكَّدة كانت هترجّعه `S1` وتطبع بنود غلط.
-  const type = S2_PRINTABLE_VALUES.includes(s2Status) ? 'S2' : 'S1';
+  // `forcedType` (v2.15.0) — تاب «إعادة طباعة» عارف الماكينة اللي اتطبعت من السجل.
+  const type = forcedType || (S2_PRINTABLE_VALUES.includes(s2Status) ? 'S2' : 'S1');
   const tags = node.tags || [];
 
   return {
@@ -1622,6 +1641,186 @@ async function handleLookup(request, env) {
     fetchedAt:    new Date().toISOString(),
     source:       'shopify',
   }, 200, request);
+}
+
+// ══════════════════════════════════════════════════════════════
+// §LOOKUP-MANY — عدة أوردرات بعينها (v2.15.0 · تاب «إعادة طباعة»)
+// ══════════════════════════════════════════════════════════════
+// قراءة بحتة. الصف **بنفس شكل `/orders`** (عبر `shapeLookupOrder`)، والماكينة
+// بتيجي من العميل لأنها اللي اتطبعت فعلاً.
+// ⚠️ `LOOKUP_MANY_CHUNK = 25` — مصدره تكلفة `LOOKUP_FIELDS` للأوردر (~١٤ نقطة)
+//    ضد سقف الاستعلام الواحد ١٠٠٠. `LOOKUP_MANY_MAX = 100` لكل نداء (الواجهة بتقسّم).
+const LOOKUP_MANY_CHUNK = 25;
+const LOOKUP_MANY_MAX   = 100;
+
+const LOOKUP_MANY_QUERY = `
+  query LookupOrders($ids: [ID!]!) {
+    nodes(ids: $ids) { ... on Order { ${LOOKUP_FIELDS} } }
+  }
+`;
+
+async function handleLookupMany(request, env) {
+  assertEnv(env, 'shopify');
+  const body = await request.json().catch(() => ({}));
+  const list = Array.isArray(body.orders) ? body.orders : [];
+  if (!list.length) return json({ error: 'orders مطلوبة' }, 400, request);
+  if (list.length > LOOKUP_MANY_MAX) {
+    return json({ error: `عدد الأوردرات ${list.length} أكبر من الحد ${LOOKUP_MANY_MAX}` }, 400, request);
+  }
+
+  const wanted = [];
+  for (const o of list) {
+    const id = String(o?.id || '').split('/').pop();
+    if (!/^\d+$/.test(id) || (o.type !== 'S1' && o.type !== 'S2')) {
+      return json({ error: 'كل أوردر محتاج id رقمي و type = S1 أو S2' }, 400, request);
+    }
+    wanted.push({ id, type: o.type });
+  }
+
+  const token = await getAccessToken(env);
+  const gids  = [...new Set(wanted.map(w => `gid://shopify/Order/${w.id}`))];
+  const nodes = {};
+  for (let i = 0; i < gids.length; i += LOOKUP_MANY_CHUNK) {
+    const data = await shopifyGQL(env, token, LOOKUP_MANY_QUERY,
+      { ids: gids.slice(i, i + LOOKUP_MANY_CHUNK) }, `lookup_many_${i / LOOKUP_MANY_CHUNK + 1}`);
+    if (!data?.data?.nodes) throw new Error('رد شوبيفاي بدون nodes');
+    for (const n of data.data.nodes) if (n?.id) nodes[n.id] = n;
+  }
+
+  const rows = [], missing = [];
+  for (const w of wanted) {
+    const node = nodes[`gid://shopify/Order/${w.id}`];
+    if (node) rows.push(shapeLookupOrder(node, w.type));
+    else missing.push(w.id);
+  }
+
+  let itemsError = null, itemsTruncated = [];
+  if (body.items === true && rows.length) {
+    try {
+      const { map, truncated } = await fetchOrderItems(env, token, rows);
+      for (const r of rows) r.items = map[r.id] || [];
+      itemsTruncated = truncated.map(g => (rows.find(r => r.id === g) || {}).name).filter(Boolean);
+    } catch (e) { itemsError = e.message; }
+  }
+
+  const holdsError = await attachHolds(env, rows);
+  return json({ ok: true, rows, missing, itemsError, itemsTruncated, holdsError,
+                fetchedAt: new Date().toISOString() }, 200, request);
+}
+
+// ══════════════════════════════════════════════════════════════
+// §PRINT-HOLDS — حجز الأوردر لحد ما الموظف يأكّد الطباعة (v2.15.0)
+// ══════════════════════════════════════════════════════════════
+// التسجيل بقى **بعد** التأكيد، فالأوردر بيفضل في الطابور أثناء الانتظار —
+// من غير الحجز جهاز تاني يطبعه وتبقى فيه ورقتين.
+// ⚠️ صلاحية `HOLD_TTL_MS`. المنتهي **مش** بيقفل — بيرجع `expired:true` فالواجهة
+//    بتحذّر «اتطبعت من غير تأكيد». بيتمسح بعد `HOLD_KEEP_MS`.
+// ⚠️ مش جزء من `logs` — جدول تشغيلي صغير خاص بالأداة.
+const HOLD_TTL_MS   = 30 * 60 * 1000;
+const HOLD_KEEP_MS  = 7 * 24 * 60 * 60 * 1000;
+const HOLD_MAX      = 250;                       // = `LIST_QUERY` first: 250
+
+let _holdsReady = null;
+function ensureHolds(db) {
+  if (!_holdsReady) {
+    _holdsReady = db.prepare(`
+      CREATE TABLE IF NOT EXISTS print_holds (
+        order_id   TEXT NOT NULL,
+        machine    TEXT NOT NULL,
+        hold_id    TEXT NOT NULL,
+        employee   TEXT NOT NULL,
+        order_name TEXT,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (order_id, machine)
+      )`).run().catch(e => { _holdsReady = null; throw e; });
+  }
+  return _holdsReady;
+}
+
+function shapeHold(r, nowIso) {
+  return { orderId: r.order_id, machine: r.machine, holdId: r.hold_id, employee: r.employee,
+           at: r.created_at, expiresAt: r.expires_at, expired: r.expires_at <= nowIso };
+}
+
+async function readHolds(db) {
+  await ensureHolds(db);
+  const now = Date.now();
+  const { results } = await db.prepare('SELECT * FROM print_holds WHERE expires_at > ?')
+    .bind(new Date(now - HOLD_KEEP_MS).toISOString()).all();
+  const nowIso = new Date(now).toISOString();
+  return (results || []).map(r => shapeHold(r, nowIso));
+}
+
+// بتحط `hold` على كل صف. بترجّع نص الخطأ أو null — **مابترميش**.
+async function attachHolds(env, rows) {
+  try {
+    const map = new Map((await readHolds(env.DB)).map(h => [`${h.orderId}|${h.machine}`, h]));
+    for (const o of rows) o.hold = map.get(`${o.orderId}|${o.type}`) || null;
+    return null;
+  } catch (e) { return e.message; }
+}
+
+function holdOrders(list) {
+  if (!Array.isArray(list) || !list.length || list.length > HOLD_MAX) return null;
+  const out = [];
+  for (const o of list) {
+    const id = String(o?.id || '').split('/').pop();
+    if (!/^\d+$/.test(id) || (o.type !== 'S1' && o.type !== 'S2')) return null;
+    out.push({ id, type: o.type, name: String(o.name || '').replace('#', '').slice(0, 40) });
+  }
+  return out;
+}
+
+async function handleHoldAcquire(request, env) {
+  const body    = await request.json().catch(() => ({}));
+  const holdId  = String(body.holdId || '').slice(0, 64);
+  const orders  = holdOrders(body.orders);
+  if (!holdId || !body.employee || !orders) {
+    return json({ error: `holdId و employee و orders (لحد ${HOLD_MAX}) مطلوبين` }, 400, request);
+  }
+  await ensureHolds(env.DB);
+  const now     = Date.now();
+  const nowIso  = new Date(now).toISOString();
+  const expires = new Date(now + HOLD_TTL_MS).toISOString();
+  // الحجز بيتاخد بس لو مفيش حجز ساري لجهاز تاني — في الـ SQL نفسه (ذرّي).
+  const upsert = env.DB.prepare(`
+    INSERT INTO print_holds (order_id, machine, hold_id, employee, order_name, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(order_id, machine) DO UPDATE SET
+      hold_id = excluded.hold_id, employee = excluded.employee, order_name = excluded.order_name,
+      created_at = excluded.created_at, expires_at = excluded.expires_at
+    WHERE print_holds.expires_at <= excluded.created_at OR print_holds.hold_id = excluded.hold_id`);
+  await env.DB.batch(orders.map(o =>
+    upsert.bind(o.id, o.type, holdId, String(body.employee).slice(0, 80), o.name, nowIso, expires)));
+
+  const mine = new Map((await readHolds(env.DB)).map(h => [`${h.orderId}|${h.machine}`, h]));
+  const held = [], busy = [];
+  for (const o of orders) {
+    const h = mine.get(`${o.id}|${o.type}`);
+    if (h && h.holdId === holdId) held.push({ id: o.id, type: o.type });
+    else busy.push({ id: o.id, type: o.type, employee: h?.employee || null });
+  }
+  return json({ ok: true, held, busy, expiresAt: expires }, 200, request);
+}
+
+async function handleHoldRelease(request, env) {
+  const body   = await request.json().catch(() => ({}));
+  const holdId = String(body.holdId || '').slice(0, 64);
+  if (!holdId) return json({ error: 'holdId مطلوب' }, 400, request);
+  await ensureHolds(env.DB);
+  if (body.orders === undefined) {
+    await env.DB.prepare('DELETE FROM print_holds WHERE hold_id = ?').bind(holdId).run();
+  } else {
+    const orders = holdOrders(body.orders);
+    if (!orders) return json({ error: 'orders غير صالحة' }, 400, request);
+    const del = env.DB.prepare('DELETE FROM print_holds WHERE hold_id = ? AND order_id = ? AND machine = ?');
+    await env.DB.batch(orders.map(o => del.bind(holdId, o.id, o.type)));
+  }
+  // تنضيف المنتهي من زمان — على نفس النداء النادر ده، مش على القراءة.
+  await env.DB.prepare('DELETE FROM print_holds WHERE expires_at <= ?')
+    .bind(new Date(Date.now() - HOLD_KEEP_MS).toISOString()).run();
+  return json({ ok: true }, 200, request);
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -2054,6 +2253,10 @@ const STATUS_QUERY = `
       manual_status: metafield(namespace: "custom", key: "manual_status") { value }
       status_2_r_e:  metafield(namespace: "custom", key: "status_2_r_e")  { value }
       zone:          metafield(namespace: "custom", key: "zone")          { value }
+      printing_time_s1:     metafield(namespace: "custom", key: "printing_time_s1")     { value }
+      printing_time_s2:     metafield(namespace: "custom", key: "printing_time_s2")     { value }
+      s1_packing_date_time: metafield(namespace: "custom", key: "s1_packing_date_time") { value }
+      s2_packing_date_time: metafield(namespace: "custom", key: "s2_packing_date_time") { value }
     }
   }
 `;
@@ -2069,7 +2272,17 @@ async function readCurrentStatus(env, token, gid, type) {
       ? (order.status_2_r_e?.value  ?? null)
       : (order.manual_status?.value ?? null),
     zone: order.zone?.value || null,
+    printedAt: (type === 'S2' ? order.printing_time_s2 : order.printing_time_s1)?.value || null,
+    packedAt:  (type === 'S2' ? order.s2_packing_date_time : order.s1_packing_date_time)?.value || null,
   };
+}
+
+// «الورقة الحالية جوّه طرد؟» — اتغلّف **بعد** آخر طباعة (أو متغلّف ومفيش وقت طباعة).
+// ⚠️ مقارنة `Date` مش نصوص — الميتافيلدات دي بتيجي بصيغتين. نفس القاعدة في الواجهة.
+function isPackedAfterPrint(packedAt, printedAt) {
+  if (!packedAt) return false;
+  if (!printedAt) return true;
+  return new Date(packedAt).getTime() >= new Date(printedAt).getTime();
 }
 
 // ─── §PRINT::tagOrder ───
@@ -2252,6 +2465,11 @@ async function handleTrack(request, env) {
     return json({ error: 'employee مطلوب — سجّل الدخول أولاً' }, 400, request);
   }
 
+  // §CONFIRM-GUARD (v2.15.0) — كلها اختيارية؛ من غيرها السلوك زي v2.14.0.
+  const expectedStatus = typeof body.expectedStatus === 'string' ? body.expectedStatus : null;
+  const isReprint      = body.reprint === true;
+  const holdId         = typeof body.holdId === 'string' ? body.holdId.slice(0, 64) : '';
+
   const guard = sanitizeGuard(body.guard);
   // بيانات الشحنة اللي اتطبعت بوليصتها — للسجل بس، بقايمة بيضا زي `guard`.
   const bosta = doc === 'AWB' ? sanitizeBosta(body.bosta) : null;
@@ -2271,13 +2489,45 @@ async function handleTrack(request, env) {
   //    ⚠️ و`zone` بييجي من **نفس** النداء — لو القراءة فشلت بيفضل `null`،
   //       وصف السجل بيتكتب **من غير زون** بدل ما يخمّن. «مش معروف» بتفضل فاضية.
   let statusBefore = null, statusReadOk = true, orderZone = null;
+  let printedAt = null, packedAt = null;
   try {
     const cur    = await readCurrentStatus(env, token, gid, type);
     statusBefore = cur.status;
     orderZone    = cur.zone;
+    printedAt    = cur.printedAt;
+    packedAt     = cur.packedAt;
   } catch (e) {
     statusReadOk = false;
     warnings.push(`تعذّر قراءة الحالة الحالية — الحالة ما اتغيّرتش: ${e.message}`);
+  }
+
+  // §CONFIRM-GUARD — التأكيد بيتأخر عن الطباعة، فالأوردر ممكن يكون اتغيّر.
+  // 🔴 الرفض = **صفر كتابة** (ولا تاج ولا وقت ولا صف سجل)، والورقة المطبوعة تتقطع.
+  let refused = null;
+  if (holdId) {
+    try {
+      const other = (await readHolds(env.DB)).find(h =>
+        h.orderId === numericId && h.machine === type && h.holdId !== holdId && !h.expired);
+      if (other) refused = ['held_elsewhere', 'ما اتسجّلش — جاري الطباعة على جهاز آخر. قطّع ورقته.'];
+    } catch (e) { warnings.push(`تعذّر فحص حجز الأوردر: ${e.message}`); }
+  }
+  if (!refused && (expectedStatus !== null || isReprint)) {
+    if (!statusReadOk) {
+      refused = ['unverified', 'ما اتسجّلش — تعذّر التأكد من حالة الأوردر. حاول تاني.'];
+    } else if ((expectedStatus !== null && statusBefore !== expectedStatus) ||
+               (isReprint && statusBefore !== (type === 'S2' ? S2_STATUS.READY : S1_STATUS.READY))) {
+      refused = ['status_changed',
+        `ما اتسجّلش — حالة الأوردر بقت «${statusBefore ?? '(فاضية)'}» بعد ما اتطبع. قطّع ورقته.`];
+    } else if (isReprint && isPackedAfterPrint(packedAt, printedAt)) {
+      refused = ['packed', 'ما اتسجّلش — الأوردر متغلّف. قطّع الورقة الجديدة.'];
+    }
+  }
+  if (refused) {
+    return json({
+      ok: false, status: 'error', skipped: refused[0], errors: [refused[1]], actions: [], warnings: [],
+      orderId: numericId, orderNumber: `#${orderNum}`, type, doc,
+      statusBefore, statusAfter: statusBefore, logged: null,
+    }, 200, request);
   }
 
   // ② التلات كتابات — كل واحدة بترمي، والفشل بيتجمّع مش بيتبلع
@@ -2375,6 +2625,14 @@ async function handleTrack(request, env) {
     });
   } catch (e) {
     logged = false; logError = e.message;   // الطباعة حصلت — بس مفيش سجل
+  }
+
+  // §PRINT-HOLDS — الحجز خلص دوره. فشل المسح مايأثرش (بينتهي لوحده).
+  if (holdId) {
+    try {
+      await env.DB.prepare('DELETE FROM print_holds WHERE hold_id = ? AND order_id = ? AND machine = ?')
+        .bind(holdId, numericId, type).run();
+    } catch (e) { /* متعمّد */ }
   }
 
   return json({
@@ -2855,6 +3113,12 @@ async function runDiag(request, env) {
     push('D1 (DB → ecommoda-dev-logs)', true, `${row?.n ?? 0} صف لـ ${TOOL_NAME}`);
   } catch (e) { push('D1 (DB → ecommoda-dev-logs)', false, e.message); }
 
+  // §PRINT-HOLDS — قراءة بس؛ الجدول بيتعمل أول حجز.
+  try {
+    const row = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'print_holds'").first();
+    push('D1 — print_holds (حجز الطباعة)', true, row ? 'موجود' : 'لسه ما اتعملش — بيتعمل أول حجز');
+  } catch (e) { push('D1 — print_holds (حجز الطباعة)', false, e.message); }
+
   // جدول الموظفين — الدخول بيعتمد عليه
   try {
     const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM employees WHERE is_active = 1').first();
@@ -3153,6 +3417,13 @@ export default {
       // ─── §PRINT (path routing — الشكل التاريخي للأداة) ─────────
       if (method === 'POST' && path === '/orders')  return handleOrders(request, env);
       if (method === 'POST' && path === '/lookup')  return handleLookup(request, env);
+      // ⚠️ `await` هنا مقصود: استثناء من غيره بيعدّي من الـ try ويطلع 500 بلا CORS.
+      if (method === 'POST' && path === '/lookup-many') return await handleLookupMany(request, env);
+      if (action === 'hold_acquire' || action === 'hold_release') {
+        if (method !== 'POST') return json({ error: 'POST required' }, 405, request);
+        return await (action === 'hold_acquire' ? handleHoldAcquire : handleHoldRelease)(request, env);
+      }
+      if (action === 'hold_list') return json({ ok: true, holds: await readHolds(env.DB) }, 200, request);
       if (method === 'POST' && path === '/invoice') return handleInvoice(request, env);
       if (method === 'POST' && path === '/precheck-whereabouts') return handleWhereaboutsPrecheck(request, env);
       if (method === 'POST' && path === '/track')   return handleTrack(request, env);
