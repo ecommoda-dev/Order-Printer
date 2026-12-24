@@ -4,11 +4,11 @@
 
 > 🗑️ **18-11-2026 — الواجهة المستقلة (`index.html`) اتحذفت بقرار أحمد.** الريبو بقى **Worker فقط**، والواجهة الوحيدة `Order-Printer.html` في `Warehouse-Operations-Center`. رابط GitHub Pages القديم بيدّي `404` **بلا إعادة توجيه**، ومفيش نقطة رجوع مستقلة. ⚠️ أي ذكر تحت لـ«الواجهة المستقلة» / `index.html` / «نقطة رجوع» / «مجمّدة» بيوصف الوضع **قبل الحذف** (تاريخي) — وأي تعديل واجهة بيتعمل في الهب بس.
 
-![version](https://img.shields.io/badge/worker-v2.12.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
+![version](https://img.shields.io/badge/worker-v2.13.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
 
 **بتعمل إيه:** الموظف بيسجّل دخول بـ PIN، بيختار أوردرات جاهزة للطباعة (S1 عادي · S2 استبدال/استرجاع)، بيطبع فواتيرها، والأداة بتسجّل الطباعة باسمه وبتحدّث حالة الأوردر لـ `Ready`.
 **مين بيستخدمها:** مخزن
-**الإصدار:** Worker `v2.12.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
+**الإصدار:** Worker `v2.13.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
 
 > 🔴 **الواجهة المستقلة `index.html` مجمّدة على قاهرة+جيزة** (قرار أحمد
 > 07-09-2026). قناة بوسطة اتضافت في **الهب بس** (`Warehouse-Operations-Center/print.html`).
@@ -46,6 +46,8 @@
 | `GET ?action=check_employee` · `POST register_pin` · `POST verify_employee` | Universal D1 Auth |
 | `GET ?action=log_logout` · `GET ?action=get_employees` | Universal D1 Auth |
 | `GET ?action=get_logs` · `get_logs_count` · `get_logs_export` | سجل العمليات القياسي |
+| `GET ?action=get_print_log` · `get_print_log_export` · `get_print_log_meta` | **(v2.13.0)** سجل الطباعة للهب من السيرفر (القسم تحت §PRINT-LOG) |
+| `POST ?action=print_summary` | **(v2.13.0)** عدد وآخر طباعة لأوردرات معيّنة — الطابور وحارس إعادة الطباعة |
 | `POST /precheck-whereabouts` | **(v2.10.0 · المسموح فاضي أو `Warehouse` من v2.11.0)** فحص عهدة الطرد قبل الطباعة: بياخد `orders:[{id,type}]` (حد أقصى ٢٥٠) وبيرجّع لكل أوردر `{verified, blocked, value, key, other}` — بيفحص **ميتافيلد ماكينة الأوردر بس** (`package_whereabouts_s1` لـ S1 · `_s2` لـ S2). **قراءة بحتة** — صفر كتابة وصفر D1. فشل شوبيفاي = `502` برسالة السبب |
 | `GET ?action=get_done_counts` | **(v2.9.0)** «اللي خلص النهارده / أمس» جاهز: أوردرات **مميزة** لكل يوم قاهرة (محسوب بـ Intl على Africa/Cairo — يتبع التوقيت الصيفي، من 2.9.1) في SQL واحد — `{ today, yesterday, counts:{today,yesterday} }`. التعريف: `type ∈ S1/S2/AWB` و`extra.result.status ≠ error`. قراءة بحتة، والهب (§HOME-DONE) بيقراه ولو مش موجود بيرجع لتصفيح `get_logs` |
 | `GET ?action=diag` | فحص ذاتي بدون كتابة — متغيرات · D1 · موظفين · OAuth · صلاحيات · Origin |
@@ -783,6 +785,20 @@ if (doc === 'AWB' && type !== 'S1') return json({ error: '…S1 بس دلوقت�
 > بيتفلتر من `tags` اللي `/orders` بيرجّعها أصلاً. **صفر تعديل Worker** له.
 > الحارس الحقيقي لسه `bosta_lookup` بصف `not_found`.
 
+## §PRINT-LOG — سجل الطباعة من السيرفر (v2.13.0 · طلب أحمد 24-12-2026)
+
+الهب كان بينزّل `POST /logs` (آخر ٥٬٠٠٠ صف) ويفلتر ويعدّ في المتصفح — بطء، وأرقام ناقصة.
+
+- **`get_print_log`** — فلاتر: `orders` (CSV · جزء من الرقم) · `employees` · `otypes` · `chans` (`—` = مش معروف) ·
+  `countFrom`/`countTo` · `dateFrom`/`dateTo` (**يوم القاهرة**) · `sortBy` (`date·name·otype·chan·emp·count`) + `sortDir` ·
+  `limit` ≤ 100 · `offset`. الرد `{ entries:[{id, orderNumber, orderId, timestamp, employee, otype, chan, count}], total }`.
+- **`get_print_log_export`** — نفس الفلاتر، لحد `PRINT_EXPORT_MAX = 30000` + `cap`/`truncated`.
+- **`get_print_log_meta`** — كروت الملخّص (على السجل كله) + أسماء الموظفين اللي في السجل.
+- **`print_summary`** (POST `{orders}`) — `{ count, lastS1, lastDoc }` لكل أوردر، من السجل كله بلا سقف.
+- 🔴 `count` و`otype` و`chan` بيتحسبوا على **السجل كله قبل الفلترة**. و`chan` من `ZONE_CHANNEL` نفسها.
+- ⛔ قراءة بحتة. و`POST /logs` و`get_logs*` ما اتغيّروش.
+- اتقاس على D1 (١٩٬١٥٥ صف): صفحة ~٩٠ms · ملخّص ~٨٠ms.
+
 ## فخاخ الأداة دي
 
 - 🔴 **`/lookup` قراءة بحتة — ممنوع يكتب أي حاجة.** أي ميوتيشن أو صف D1 هناك
@@ -876,10 +892,8 @@ git show 0f99338:Indexv-iframe.html
   ✅ **محسوم لأداة الطباعة (أحمد، 03-09-2026):** بتسجّل السبب تلقائيًا
   (`notes: "S1: X → Ready (طباعة الفاتورة)"` + `extra.source`) **بدون** ما
   تسأل الموظف. الباقي: البند ده يتضاف للمهارة نفسها.
-- **Log Tab v2 بفلترة server-side + pagination** — مؤجّل بقرار: الأداة محتاجة
-  السجل كامل عشان عدّاد «مرات الطباعة»، فالفلترة client-side هي الصح هنا
-  (`data-table-standard` § 7 بيسمح بالحالة دي بشرط التوثيق — وده التوثيق).
-  لو السجل كبر لدرجة إن السقف بقى بيتقص كتير، القرار يتراجع.
+- ✅ **(اتقفلت v2.13.0)** سجل الطباعة بقى server-side — القسم §PRINT-LOG تحت. القرار القديم بتأجيلها
+  اترجع فيه لأن السجل وصل ١٩ ألف صف والواجهة كانت بتحمّل آخر ٥٬٠٠٠ بس.
 - **تضييق `Build watch paths`** على `index.js` + `wrangler.toml` (§13-ب).
 
 ### 🚫 §WHEREABOUTS — حارس عهدة الطرد — Worker v2.10.0 (قرار أحمد 26-10-2026)
@@ -1040,6 +1054,8 @@ backoff على فشل شبكة/٤٢٩/٥xx، بدل محاولة واحدة بس
 - ~~**R6** — مفيش حارس لـ `WORKER_SECRET` الغايب~~ — اتضاف، و`diag` بيفحصه.
 - ~~**R12** — `compatibility_date` غير موحّد~~ — اتحرّك لـ 2026-09-03 بعد فحص
   الأعلام على الكود الفعلي (القسم فوق). **مش** «فاتساب» زي ما كان مكتوب هنا.
+
+آخر تحديث: 24-12-2026 — v2.13.0 (§PRINT-LOG — سجل الطباعة server-side)
 
 آخر تحديث: 14-12-2026 — v2.12.0 (صف `metafields_change` بقى فيه `sourceTool` +
 `newValue` + `workerTimestamp` — إصلاح ازدواج العدّ، Rule 9)
