@@ -4,11 +4,11 @@
 
 > 🗑️ **18-11-2026 — الواجهة المستقلة (`index.html`) اتحذفت بقرار أحمد.** الريبو بقى **Worker فقط**، والواجهة الوحيدة `Order-Printer.html` في `Warehouse-Operations-Center`. رابط GitHub Pages القديم بيدّي `404` **بلا إعادة توجيه**، ومفيش نقطة رجوع مستقلة. ⚠️ أي ذكر تحت لـ«الواجهة المستقلة» / `index.html` / «نقطة رجوع» / «مجمّدة» بيوصف الوضع **قبل الحذف** (تاريخي) — وأي تعديل واجهة بيتعمل في الهب بس.
 
-![version](https://img.shields.io/badge/worker-v2.14.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
+![version](https://img.shields.io/badge/worker-v2.15.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
 
 **بتعمل إيه:** الموظف بيسجّل دخول بـ PIN، بيختار أوردرات جاهزة للطباعة (S1 عادي · S2 استبدال/استرجاع)، بيطبع فواتيرها، والأداة بتسجّل الطباعة باسمه وبتحدّث حالة الأوردر لـ `Ready`.
 **مين بيستخدمها:** مخزن
-**الإصدار:** Worker `v2.14.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
+**الإصدار:** Worker `v2.15.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
 
 > 🔴 **الواجهة المستقلة `index.html` مجمّدة على قاهرة+جيزة** (قرار أحمد
 > 07-09-2026). قناة بوسطة اتضافت في **الهب بس** (`Warehouse-Operations-Center/print.html`).
@@ -38,6 +38,8 @@
 |---|---|
 | `POST /orders` | أوردرات S1 + S2 الجاهزة للطباعة (+ `zoneExcluded` + `printingTimeS1`/`packingTimeS1` — **S1 بس**). **من v2.7.0** بيرجّع `itemsQty` و`printedAny`، وبياخد `items: 'printed'` اختيارية |
 | `POST /lookup` | **(v2.4.0)** أوردر **واحد** بعينه (`orderId` أو `name`) **مهما كانت حالته** — بنفس شكل صف `/orders`. قراءة بحتة |
+| `POST /lookup-many` | **(v2.15.0)** لحد ١٠٠ أوردر بالـ `id` + `type` بنفس شكل صف `/orders` (+ `items` · `hold`). قراءة بحتة |
+| `POST ?action=hold_acquire` · `hold_release` · `GET ?action=hold_list` | **(v2.15.0)** §PRINT-HOLDS — حجز الأوردر لحد تأكيد الطباعة |
 | `POST /invoice` | بيانات فاتورة **أحدث دورة** إرجاع/استبدال (+ `truncatedLineItems` · `truncatedReturns` · `multiCycle` · `cycleCount`). **من v2.4.0** بياخد `type` اختياري وصريح |
 | `POST /track` | تسجيل الطباعة + تاج + ميتافيلد الوقت + الحالة `Ready`. **بيطلب `employee`** · بياخد `guard` اختياري → `extra.guard` |
 | `POST /logs` | سجل الطباعة بعدّاد لكل أوردر (+ `cap` · `total` · `truncated`). **من v2.7.0** بيرجّع `machine` · `zone` · `chan` لكل صف |
@@ -802,6 +804,16 @@ if (doc === 'AWB' && type !== 'S1') return json({ error: '…S1 بس دلوقت�
 - ⛔ قراءة بحتة. و`POST /logs` و`get_logs*` ما اتغيّروش.
 - اتقاس على D1 (١٩٬١٥٥ صف): صفحة ~٩٠ms · ملخّص ~٨٠ms.
 
+## §CONFIRM — التسجيل بعد تأكيد الطباعة (v2.15.0 · قرار أحمد 24-12-2026)
+
+الهب بقى ينادي `/track` بعد ما الموظف يدوس «تمام» مش قبل نافذة الطباعة.
+
+- **`/track` بياخد (اختياري):** `expectedStatus` · `reprint` · `holdId`. الرفض = **صفر كتابة** (ولا تاج ولا وقت ولا صف سجل) ورد `200` فيه `skipped`:
+  `status_changed` · `unverified` · `held_elsewhere` · `packed`. من غير الحقول دي السلوك زي v2.14.0.
+- 🔴 **`reprint: true`** بيقبل `Ready` غير متغلّف بعد آخر طباعة بس — ده اللي بيقفل `Shipped → Ready` من إعادة الطباعة.
+- **§PRINT-HOLDS:** جدول D1 **`print_holds`** (مفتاحه `order_id + machine`) بيتعمل تلقائيًا أول حجز (`CREATE TABLE IF NOT EXISTS`). صلاحية ٣٠ دقيقة، المنتهي بيرجع `expired:true` ومابيقفلش، وبيتمسح بعد ٧ أيام. ⚠️ مش صف في `logs` — صفر قيمة `type` جديدة.
+- ⚠️ ترتيب النشر: **الـ Worker قبل الهب** (`printer.min = 2.15.0`).
+
 ## فخاخ الأداة دي
 
 - 🔴 **`/lookup` قراءة بحتة — ممنوع يكتب أي حاجة.** أي ميوتيشن أو صف D1 هناك
@@ -1057,6 +1069,8 @@ backoff على فشل شبكة/٤٢٩/٥xx، بدل محاولة واحدة بس
 - ~~**R6** — مفيش حارس لـ `WORKER_SECRET` الغايب~~ — اتضاف، و`diag` بيفحصه.
 - ~~**R12** — `compatibility_date` غير موحّد~~ — اتحرّك لـ 2026-09-03 بعد فحص
   الأعلام على الكود الفعلي (القسم فوق). **مش** «فاتساب» زي ما كان مكتوب هنا.
+
+آخر تحديث: 24-12-2026 — 13:46 — v2.15.0 (§CONFIRM — التسجيل بعد التأكيد · `/lookup-many` · §PRINT-HOLDS)
 
 آخر تحديث: 24-12-2026 — v2.14.0 (§PRINT-LOG — عمود «النتيجة» + صفوف `not_found` في السجل)
 
