@@ -1,9 +1,9 @@
 // ══════════════════════════════════════════════════════════════
 // §HEADER
 // Worker: order-printer-worker  (ecommoda-dev)
-// EcomModa — Order Printer (v2.12.0)
+// EcomModa — Order Printer (v2.13.0)
 // skills: worker-builder v4.5.0 · constants v6.4.0 · order-lifecycle v1.18.0 ·
-//         bosta-api-helper — 14-12-2026
+//         bosta-api-helper — 24-12-2026
 //
 // Account: 762c353004e8472b20261fba273bfe8d
 // Subdomain: order-printer-worker.ecommoda-dev.workers.dev
@@ -27,7 +27,16 @@
 //   GET  ?action=check_employee · POST ?action=register_pin
 //   POST ?action=verify_employee · GET ?action=log_logout · GET ?action=get_employees
 //   GET  ?action=get_logs · get_logs_count · get_logs_export
+//   GET  ?action=get_print_log · get_print_log_export · get_print_log_meta   → (v2.13.0) سجل الطباعة من السيرفر
+//   POST ?action=print_summary → (v2.13.0) عدد/آخر طباعة لأوردرات معيّنة (الطابور وحارس إعادة الطباعة)
 //   GET  ?action=diag · get_config
+//
+// CHANGES (v2.13.0) — §PRINT-LOG — سجل الطباعة بقى يتفلتر ويتقسّم على السيرفر:
+//   - الواجهة كانت بتنزّل آخر ٥٬٠٠٠ صف (من ١٩ ألف) وتفلتر وتعدّ في المتصفح:
+//     بطء، وأرقام الملخّص و«مرات الطباعة» ناقصة، والبحث ما بيوصلش للأقدم.
+//   - أربع endpoints قراءة بحتة (§PRINT-LOG). `POST /logs` و`get_logs*` زي ما هم
+//     بالحرف (توافق: الشاشة الرئيسية · الإحصائيات · نسخة صفحة قديمة).
+//   - ✅ صفر كتابة جديدة · صفر `type` جديد · صفر تعديل schema.
 //
 // CHANGES (v2.12.0) — شكل صف `metafields_change` بقى زي `order_status`/`order_cancel`
 //   (بلاغ ORDER-PRINTER-ZONE-REASSIGN-SOURCETOOL-ISSUE، 14-12-2026):
@@ -266,7 +275,7 @@
 // §CONSTANTS
 // ══════════════════════════════════════════════════════════════
 const TOOL_NAME      = 'order_printer';
-const WORKER_VERSION = '2.12.0';
+const WORKER_VERSION = '2.13.0';
 
 const DATE_FROM   = '2026-04-01';
 
@@ -2619,6 +2628,175 @@ async function handleLogs(request, env) {
   }, 200, request);
 }
 
+// ══════════════════════════════════════════════════════════════
+// §PRINT-LOG — سجل الطباعة من السيرفر (v2.13.0)
+// ══════════════════════════════════════════════════════════════
+// قراءة بحتة من D1. الأعمدة المشتقة (نوع الأوردر · القناة · مرات الطباعة) بتتحسب
+// على **السجل كله** قبل أي فلتر — عشان «مرات الطباعة» ما تتغيّرش بالفلترة.
+const PRINT_LOG_PAGE_MAX = 100;
+// سقف التصدير — مصدر الحالة **متراكمة**: ١٩٬١٥٥ صف طباعة يوم 24-12-2026 (من 04-2026).
+// أكبر من السقف = `truncated:true` والواجهة بتقول.
+const PRINT_EXPORT_MAX = 30000;
+// أقصى أوردرات في طلب ملخّص واحد — `/orders` أقصاه ٤ استعلامات × ٢٥٠.
+const PRINT_SUMMARY_MAX = 2000;
+// أقصى أرقام أوردرات في فلتر البحث (سقف D1: ١٠٠ باراميتر للاستعلام)
+const PRINT_SEARCH_MAX = 50;
+const PRINT_UNKNOWN = '—';          // «مش معروف» — صفوف قديمة بلا موظف/زون
+
+// 🔴 نفس قاعدة `logRowChannel` ومن **نفس** الخريطة (`ZONE_CHANNEL`) — ممنوع خريطة تانية.
+//    القيم ثوابت من الكود مش مدخلات، فإدراجها في نص الاستعلام آمن.
+const PRINT_CHAN_SQL = `CASE WHEN type = 'AWB' THEN 'awb' WHEN zone = '${ZONE.SHOWROOM}' THEN 'showroom' ` +
+  Object.entries(ZONE_CHANNEL).filter(([z]) => z !== ZONE.SHOWROOM)
+    .map(([z, c]) => `WHEN zone = '${z}' THEN '${c}'`).join(' ') + ' END';
+
+const PRINT_ROWS_WHERE = "tool = ? AND type IN ('S1','S2','AWB')";
+const PRINT_CTE = `WITH base AS (
+    SELECT id, timestamp, employee, order_id, order_name, type,
+           CASE WHEN json_valid(extra) THEN json_extract(extra, '$.machine') END AS machine,
+           CASE WHEN json_valid(extra) THEN json_extract(extra, '$.zone') END AS zone
+      FROM logs WHERE ${PRINT_ROWS_WHERE}
+  ), shaped AS (
+    SELECT id, timestamp, employee, order_id, order_name,
+           CASE WHEN machine IN ('S1','S2') THEN machine WHEN type IN ('S1','S2') THEN type END AS otype,
+           ${PRINT_CHAN_SQL} AS chan,
+           COUNT(*) OVER (PARTITION BY order_name) AS print_count
+      FROM base
+  )`;
+
+// قايمة بيضا لمفاتيح الترتيب — المدخل عمره ما بيدخل نص الاستعلام
+const PRINT_SORT_COLUMNS = {
+  date:  'timestamp',
+  name:  'CAST(order_name AS INTEGER)',
+  otype: 'otype',
+  chan:  'chan',
+  emp:   'employee COLLATE NOCASE',
+  count: 'print_count',
+};
+
+function csvParam(url, key) {
+  return (url.searchParams.get(key) || '').split(',').map(v => v.trim()).filter(Boolean);
+}
+
+// بداية/نهاية الفترة بيوم **القاهرة** (مش `substr(timestamp,1,10)` اللي هو يوم UTC)
+function cairoRange(dateFrom, dateTo) {
+  const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && !isNaN(Date.parse(`${d}T00:00:00Z`));
+  const next = d => new Date(Date.parse(`${d}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  return {
+    from: ok(dateFrom) ? new Date(cairoDayStartMs(dateFrom)).toISOString() : null,
+    to:   ok(dateTo)   ? new Date(cairoDayStartMs(next(dateTo))).toISOString() : null,
+  };
+}
+
+function printLogFilter(url) {
+  const where = [], binds = [];
+  // قايمة قيم ممكن يكون فيها «—» = الفاضي. `json_each` = باراميتر واحد مهما طالت القايمة.
+  const list = (col, key) => {
+    const values = csvParam(url, key);
+    if (!values.length) return;
+    const known = values.filter(v => v !== PRINT_UNKNOWN), parts = [];
+    if (known.length) { parts.push(`${col} IN (SELECT value FROM json_each(?))`); binds.push(JSON.stringify(known)); }
+    if (known.length !== values.length) parts.push(`${col} IS NULL OR ${col} = ''`);
+    where.push(`(${parts.join(' OR ')})`);
+  };
+  list('employee', 'employees');
+  list('otype', 'otypes');
+  list('chan', 'chans');
+
+  const names = csvParam(url, 'orders').map(v => v.replace(/#/g, '')).filter(Boolean).slice(0, PRINT_SEARCH_MAX);
+  if (names.length) {
+    where.push(`(${names.map(() => 'order_name LIKE ?').join(' OR ')})`);
+    binds.push(...names.map(n => `%${n}%`));
+  }
+
+  const num = (key, op) => {
+    const raw = url.searchParams.get(key);
+    if (raw === null || raw === '' || !Number.isFinite(Number(raw))) return;
+    where.push(`print_count ${op} ?`); binds.push(Number(raw));
+  };
+  num('countFrom', '>=');
+  num('countTo', '<=');
+
+  const { from, to } = cairoRange(url.searchParams.get('dateFrom'), url.searchParams.get('dateTo'));
+  if (from) { where.push('timestamp >= ?'); binds.push(from); }
+  if (to)   { where.push('timestamp < ?');  binds.push(to); }
+
+  const col = PRINT_SORT_COLUMNS[url.searchParams.get('sortBy')];
+  const dir = url.searchParams.get('sortDir') === 'asc' ? 'ASC' : 'DESC';
+  const order = col ? `${col} ${dir}, timestamp DESC, id DESC` : 'timestamp DESC, id DESC';
+
+  return { where: where.length ? ` WHERE ${where.join(' AND ')}` : '', binds, order };
+}
+
+const printRow = r => ({
+  id:          r.id,
+  orderNumber: r.order_name,
+  // الصفوف الأقدم فيها GID كامل — الواجهة محتاجة الرقم بس
+  orderId:     r.order_id ? String(r.order_id).split('/').pop() : null,
+  timestamp:   r.timestamp,
+  employee:    r.employee || null,
+  otype:       r.otype || null,
+  chan:        r.chan || null,
+  count:       r.print_count,
+});
+
+async function queryPrintLog(db, url, limit, offset) {
+  const { where, binds, order } = printLogFilter(url);
+  const { results } = await db.prepare(
+    `${PRINT_CTE} SELECT *, COUNT(*) OVER () AS total FROM shaped${where} ORDER BY ${order} LIMIT ? OFFSET ?`
+  ).bind(TOOL_NAME, ...binds, limit, offset).all();
+
+  let total = results[0]?.total ?? 0;
+  // صفحة بعد الآخر بترجع فاضية ومعاها العدد بيضيع — نعدّه لوحده
+  if (!results.length && offset > 0) {
+    const row = await db.prepare(`${PRINT_CTE} SELECT COUNT(*) AS total FROM shaped${where}`)
+      .bind(TOOL_NAME, ...binds).first();
+    total = row?.total ?? 0;
+  }
+  return { entries: results.map(printRow), total };
+}
+
+async function getPrintLogMeta(db, now = Date.now()) {
+  const { today, tomorrow } = cairoDays(now);
+  const iso = d => new Date(cairoDayStartMs(d)).toISOString();
+  const [kpis, emps] = await Promise.all([
+    db.prepare(`${PRINT_CTE}
+      SELECT COUNT(*) AS total,
+             SUM(timestamp >= ? AND timestamp < ?) AS today,
+             SUM(otype = 'S1') AS s1,
+             SUM(otype = 'S2') AS s2,
+             COUNT(DISTINCT order_name) AS uniq,
+             COUNT(DISTINCT CASE WHEN print_count > 1 THEN order_name END) AS dup
+        FROM shaped`).bind(TOOL_NAME, iso(today), iso(tomorrow)).first(),
+    db.prepare(`SELECT DISTINCT employee FROM logs WHERE ${PRINT_ROWS_WHERE} ORDER BY employee`)
+      .bind(TOOL_NAME).all(),
+  ]);
+  const n = v => Number(v) || 0;
+  return {
+    kpis: { total: n(kpis?.total), today: n(kpis?.today), s1: n(kpis?.s1), s2: n(kpis?.s2),
+            uniq: n(kpis?.uniq), dup: n(kpis?.dup) },
+    employees: [...new Set((emps.results || []).map(r => r.employee || PRINT_UNKNOWN))],
+  };
+}
+
+// «الأوردرات دي اتطبعت كام مرة، وآخر مرة إمتى وبإيه؟» — للطابور وحارس إعادة الطباعة.
+// ⚠️ من السجل **كله** بلا سقف: الحارس كان بيفوّت الطباعات الأقدم من آخر ٥٬٠٠٠ صف.
+async function getPrintSummary(db, names) {
+  const { results } = await db.prepare(
+    `SELECT order_name, type, timestamp, employee FROM logs
+      WHERE ${PRINT_ROWS_WHERE} AND order_name IN (SELECT value FROM json_each(?))
+      ORDER BY timestamp DESC`
+  ).bind(TOOL_NAME, JSON.stringify(names)).all();
+
+  const summary = {};
+  for (const r of results || []) {
+    const s = summary[r.order_name] ||= { count: 0, lastS1: null, lastDoc: null };
+    s.count++;                                   // الترتيب DESC — أول ظهور هو الأحدث
+    if (r.type === 'S1' && !s.lastS1) s.lastS1 = { timestamp: r.timestamp, employee: r.employee };
+    if (!s.lastDoc) s.lastDoc = { doc: r.type, timestamp: r.timestamp, employee: r.employee };
+  }
+  return summary;
+}
+
 // ─── §PRINT::runDiag ───
 // فحص ذاتي **بدون أي كتابة**. ⚠️ ممنوع يرجّع قيمة أي سر — الأسماء والأطوال بس.
 async function runDiag(request, env) {
@@ -2917,6 +3095,33 @@ export default {
         ]);
         return json({ ok: true, entries, cap: LOG_EXPORT_MAX, total,
                       truncated: total > LOG_EXPORT_MAX }, 200, request);
+      }
+      // ──────────────────────────────────────────────────────────
+
+      // ─── §PRINT-LOG (v2.13.0 · قراءة بحتة) ─────────────────────
+      // ⚠️ `await` هنا مقصود: من غيره استثناء D1 بيعدّي من الـ try ويطلع 500 بلا CORS.
+      if (action === 'get_print_log') {
+        const limit  = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '100') || 100, 1), PRINT_LOG_PAGE_MAX);
+        const offset = Math.max(parseInt(url.searchParams.get('offset') || '0') || 0, 0);
+        const r = await queryPrintLog(env.DB, url, limit, offset);
+        return json({ ok: true, ...r }, 200, request);
+      }
+      if (action === 'get_print_log_export') {
+        const r = await queryPrintLog(env.DB, url, PRINT_EXPORT_MAX, 0);
+        return json({ ok: true, ...r, cap: PRINT_EXPORT_MAX, truncated: r.total > PRINT_EXPORT_MAX }, 200, request);
+      }
+      if (action === 'get_print_log_meta') {
+        return json({ ok: true, ...(await getPrintLogMeta(env.DB)) }, 200, request);
+      }
+      if (action === 'print_summary') {
+        if (method !== 'POST') return json({ error: 'POST required' }, 405, request);
+        const body = await request.json().catch(() => ({}));
+        if (!Array.isArray(body.orders)) return json({ error: 'orders مطلوبة (مصفوفة أرقام أوردرات)' }, 400, request);
+        if (body.orders.length > PRINT_SUMMARY_MAX) {
+          return json({ error: `عدد الأوردرات ${body.orders.length} أكبر من الحد ${PRINT_SUMMARY_MAX}` }, 400, request);
+        }
+        const names = [...new Set(body.orders.map(v => String(v).replace(/#/g, '').trim()).filter(Boolean))];
+        return json({ ok: true, summary: names.length ? await getPrintSummary(env.DB, names) : {} }, 200, request);
       }
       // ──────────────────────────────────────────────────────────
 
