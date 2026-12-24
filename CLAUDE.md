@@ -4,11 +4,11 @@
 
 > 🗑️ **18-11-2026 — الواجهة المستقلة (`index.html`) اتحذفت بقرار أحمد.** الريبو بقى **Worker فقط**، والواجهة الوحيدة `Order-Printer.html` في `Warehouse-Operations-Center`. رابط GitHub Pages القديم بيدّي `404` **بلا إعادة توجيه**، ومفيش نقطة رجوع مستقلة. ⚠️ أي ذكر تحت لـ«الواجهة المستقلة» / `index.html` / «نقطة رجوع» / «مجمّدة» بيوصف الوضع **قبل الحذف** (تاريخي) — وأي تعديل واجهة بيتعمل في الهب بس.
 
-![version](https://img.shields.io/badge/worker-v2.13.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
+![version](https://img.shields.io/badge/worker-v2.14.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
 
 **بتعمل إيه:** الموظف بيسجّل دخول بـ PIN، بيختار أوردرات جاهزة للطباعة (S1 عادي · S2 استبدال/استرجاع)، بيطبع فواتيرها، والأداة بتسجّل الطباعة باسمه وبتحدّث حالة الأوردر لـ `Ready`.
 **مين بيستخدمها:** مخزن
-**الإصدار:** Worker `v2.13.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
+**الإصدار:** Worker `v2.14.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
 
 > 🔴 **الواجهة المستقلة `index.html` مجمّدة على قاهرة+جيزة** (قرار أحمد
 > 07-09-2026). قناة بوسطة اتضافت في **الهب بس** (`Warehouse-Operations-Center/print.html`).
@@ -792,6 +792,9 @@ if (doc === 'AWB' && type !== 'S1') return json({ error: '…S1 بس دلوقت�
 - **`get_print_log`** — فلاتر: `orders` (CSV · جزء من الرقم) · `employees` · `otypes` · `chans` (`—` = مش معروف) ·
   `countFrom`/`countTo` · `dateFrom`/`dateTo` (**يوم القاهرة**) · `sortBy` (`date·name·otype·chan·emp·count`) + `sortDir` ·
   `limit` ≤ 100 · `offset`. الرد `{ entries:[{id, orderNumber, orderId, timestamp, employee, otype, chan, count}], total }`.
+- **(v2.14.0 · «النتيجة»)** فلتر `results` (`success·warning·error·not_found·—`) و`sortBy=result`، وكل صف فيه `result` و`reason`
+  (تحذيرات/أخطاء الطباعة، أو سبب `not_found`). `—` = صفوف أقدم من تسجيل النتيجة. 🔴 صفوف `not_found` **ظاهرة في السجل
+  ومش طباعة**: برّه `count` والكروت و`print_summary`.
 - **`get_print_log_export`** — نفس الفلاتر، لحد `PRINT_EXPORT_MAX = 30000` + `cap`/`truncated`.
 - **`get_print_log_meta`** — كروت الملخّص (على السجل كله) + أسماء الموظفين اللي في السجل.
 - **`print_summary`** (POST `{orders}`) — `{ count, lastS1, lastDoc }` لكل أوردر، من السجل كله بلا سقف.
@@ -1054,6 +1057,8 @@ backoff على فشل شبكة/٤٢٩/٥xx، بدل محاولة واحدة بس
 - ~~**R6** — مفيش حارس لـ `WORKER_SECRET` الغايب~~ — اتضاف، و`diag` بيفحصه.
 - ~~**R12** — `compatibility_date` غير موحّد~~ — اتحرّك لـ 2026-09-03 بعد فحص
   الأعلام على الكود الفعلي (القسم فوق). **مش** «فاتساب» زي ما كان مكتوب هنا.
+
+آخر تحديث: 24-12-2026 — v2.14.0 (§PRINT-LOG — عمود «النتيجة» + صفوف `not_found` في السجل)
 
 آخر تحديث: 24-12-2026 — v2.13.0 (§PRINT-LOG — سجل الطباعة server-side)
 

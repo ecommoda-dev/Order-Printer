@@ -1,7 +1,7 @@
 // ══════════════════════════════════════════════════════════════
 // §HEADER
 // Worker: order-printer-worker  (ecommoda-dev)
-// EcomModa — Order Printer (v2.13.0)
+// EcomModa — Order Printer (v2.14.0)
 // skills: worker-builder v4.5.0 · constants v6.4.0 · order-lifecycle v1.18.0 ·
 //         bosta-api-helper — 24-12-2026
 //
@@ -30,6 +30,12 @@
 //   GET  ?action=get_print_log · get_print_log_export · get_print_log_meta   → (v2.13.0) سجل الطباعة من السيرفر
 //   POST ?action=print_summary → (v2.13.0) عدد/آخر طباعة لأوردرات معيّنة (الطابور وحارس إعادة الطباعة)
 //   GET  ?action=diag · get_config
+//
+// CHANGES (v2.14.0) — §PRINT-LOG — عمود «النتيجة» (طلب أحمد 24-12-2026):
+//   - `get_print_log` و`_export` بيرجّعوا `result` (success·warning·error·not_found·null)
+//     و`reason`، وبياخدوا فلتر `results` وترتيب `sortBy=result`.
+//   - صفوف `not_found` بقت ظاهرة في السجل — ⛔ ومش محسوبة طباعة: لا في «مرات الطباعة»
+//     ولا في كروت الملخّص ولا في `print_summary`. قراءة بحتة، صفر `type` جديد.
 //
 // CHANGES (v2.13.0) — §PRINT-LOG — سجل الطباعة بقى يتفلتر ويتقسّم على السيرفر:
 //   - الواجهة كانت بتنزّل آخر ٥٬٠٠٠ صف (من ١٩ ألف) وتفلتر وتعدّ في المتصفح:
@@ -275,7 +281,7 @@
 // §CONSTANTS
 // ══════════════════════════════════════════════════════════════
 const TOOL_NAME      = 'order_printer';
-const WORKER_VERSION = '2.13.0';
+const WORKER_VERSION = '2.14.0';
 
 const DATE_FROM   = '2026-04-01';
 
@@ -2649,28 +2655,36 @@ const PRINT_CHAN_SQL = `CASE WHEN type = 'AWB' THEN 'awb' WHEN zone = '${ZONE.SH
   Object.entries(ZONE_CHANNEL).filter(([z]) => z !== ZONE.SHOWROOM)
     .map(([z, c]) => `WHEN zone = '${z}' THEN '${c}'`).join(' ') + ' END';
 
-const PRINT_ROWS_WHERE = "tool = ? AND type IN ('S1','S2','AWB')";
+const PRINT_ROWS_WHERE = "tool = ? AND type IN ('S1','S2','AWB')";          // الطباعات بس
+const PRINT_LOG_WHERE  = "tool = ? AND type IN ('S1','S2','AWB','not_found')"; // اللي بيظهر في السجل
+// `not_found` = محاولة طباعة اتمنعت (مفيش شحنة على بوسطة) — صف في السجل مش طباعة
 const PRINT_CTE = `WITH base AS (
-    SELECT id, timestamp, employee, order_id, order_name, type,
+    SELECT id, timestamp, employee, order_id, order_name, type, notes,
            CASE WHEN json_valid(extra) THEN json_extract(extra, '$.machine') END AS machine,
-           CASE WHEN json_valid(extra) THEN json_extract(extra, '$.zone') END AS zone
-      FROM logs WHERE ${PRINT_ROWS_WHERE}
+           CASE WHEN json_valid(extra) THEN json_extract(extra, '$.zone') END AS zone,
+           CASE WHEN json_valid(extra) THEN json_extract(extra, '$.result.status') END AS status,
+           CASE WHEN json_valid(extra) THEN json_extract(extra, '$.result.errors') END AS errors,
+           CASE WHEN json_valid(extra) THEN json_extract(extra, '$.result.warnings') END AS warnings
+      FROM logs WHERE ${PRINT_LOG_WHERE}
   ), shaped AS (
-    SELECT id, timestamp, employee, order_id, order_name,
+    SELECT id, timestamp, employee, order_id, order_name, type, notes, errors, warnings,
            CASE WHEN machine IN ('S1','S2') THEN machine WHEN type IN ('S1','S2') THEN type END AS otype,
-           ${PRINT_CHAN_SQL} AS chan,
-           COUNT(*) OVER (PARTITION BY order_name) AS print_count
+           CASE WHEN type = 'not_found' THEN 'awb' ELSE ${PRINT_CHAN_SQL} END AS chan,
+           CASE WHEN type = 'not_found' THEN 'not_found' ELSE status END AS result,
+           SUM(type <> 'not_found') OVER (PARTITION BY order_name) AS print_count
       FROM base
   )`;
 
 // قايمة بيضا لمفاتيح الترتيب — المدخل عمره ما بيدخل نص الاستعلام
 const PRINT_SORT_COLUMNS = {
-  date:  'timestamp',
-  name:  'CAST(order_name AS INTEGER)',
-  otype: 'otype',
-  chan:  'chan',
-  emp:   'employee COLLATE NOCASE',
-  count: 'print_count',
+  date:   'timestamp',
+  name:   'CAST(order_name AS INTEGER)',
+  otype:  'otype',
+  chan:   'chan',
+  emp:    'employee COLLATE NOCASE',
+  count:  'print_count',
+  // من السليم للأسوأ — مش أبجدي
+  result: "CASE result WHEN 'success' THEN 1 WHEN 'warning' THEN 2 WHEN 'error' THEN 3 WHEN 'not_found' THEN 4 ELSE 0 END",
 };
 
 function csvParam(url, key) {
@@ -2701,6 +2715,7 @@ function printLogFilter(url) {
   list('employee', 'employees');
   list('otype', 'otypes');
   list('chan', 'chans');
+  list('result', 'results');
 
   const names = csvParam(url, 'orders').map(v => v.replace(/#/g, '')).filter(Boolean).slice(0, PRINT_SEARCH_MAX);
   if (names.length) {
@@ -2727,6 +2742,14 @@ function printLogFilter(url) {
   return { where: where.length ? ` WHERE ${where.join(' AND ')}` : '', binds, order };
 }
 
+// سبب التحذير/الفشل كامل. الناجح والصفوف القديمة (بلا `result`) من غير سبب.
+function printReason(r) {
+  if (r.result === 'not_found') return r.notes || null;
+  if (r.result !== 'warning' && r.result !== 'error') return null;
+  const arr = v => { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch { return []; } };
+  return [...arr(r.errors), ...arr(r.warnings)].join(' · ') || null;
+}
+
 const printRow = r => ({
   id:          r.id,
   orderNumber: r.order_name,
@@ -2737,6 +2760,8 @@ const printRow = r => ({
   otype:       r.otype || null,
   chan:        r.chan || null,
   count:       r.print_count,
+  result:      r.result || null,
+  reason:      printReason(r),
 });
 
 async function queryPrintLog(db, url, limit, offset) {
@@ -2766,8 +2791,8 @@ async function getPrintLogMeta(db, now = Date.now()) {
              SUM(otype = 'S2') AS s2,
              COUNT(DISTINCT order_name) AS uniq,
              COUNT(DISTINCT CASE WHEN print_count > 1 THEN order_name END) AS dup
-        FROM shaped`).bind(TOOL_NAME, iso(today), iso(tomorrow)).first(),
-    db.prepare(`SELECT DISTINCT employee FROM logs WHERE ${PRINT_ROWS_WHERE} ORDER BY employee`)
+        FROM shaped WHERE type <> 'not_found'`).bind(TOOL_NAME, iso(today), iso(tomorrow)).first(),
+    db.prepare(`SELECT DISTINCT employee FROM logs WHERE ${PRINT_LOG_WHERE} ORDER BY employee`)
       .bind(TOOL_NAME).all(),
   ]);
   const n = v => Number(v) || 0;
