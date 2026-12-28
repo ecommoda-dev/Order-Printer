@@ -4,11 +4,11 @@
 
 > 🗑️ **18-11-2026 — الواجهة المستقلة (`index.html`) اتحذفت بقرار أحمد.** الريبو بقى **Worker فقط**، والواجهة الوحيدة `Order-Printer.html` في `Warehouse-Operations-Center`. رابط GitHub Pages القديم بيدّي `404` **بلا إعادة توجيه**، ومفيش نقطة رجوع مستقلة. ⚠️ أي ذكر تحت لـ«الواجهة المستقلة» / `index.html` / «نقطة رجوع» / «مجمّدة» بيوصف الوضع **قبل الحذف** (تاريخي) — وأي تعديل واجهة بيتعمل في الهب بس.
 
-![version](https://img.shields.io/badge/worker-v2.16.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
+![version](https://img.shields.io/badge/worker-v2.17.0-blue) ![version](https://img.shields.io/badge/ui-v3.5.1-lightgrey)
 
 **بتعمل إيه:** الموظف بيسجّل دخول بـ PIN، بيختار أوردرات جاهزة للطباعة (S1 عادي · S2 استبدال/استرجاع)، بيطبع فواتيرها، والأداة بتسجّل الطباعة باسمه وبتحدّث حالة الأوردر لـ `Ready`.
 **مين بيستخدمها:** مخزن
-**الإصدار:** Worker `v2.16.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
+**الإصدار:** Worker `v2.17.0` · الواجهة `v3.5.1` (`TOOL_VERSION`) · `MIN_WORKER_VERSION = 2.3.0`   ← **مافيش ترفيع**، السبب تحت
 
 > 🔴 **الواجهة المستقلة `index.html` مجمّدة على قاهرة+جيزة** (قرار أحمد
 > 07-09-2026). قناة بوسطة اتضافت في **الهب بس** (`Warehouse-Operations-Center/print.html`).
@@ -47,12 +47,12 @@
 | `POST ?action=bosta_awb` | البوليصة كـ base64 PDF — مفردة (v1) أو مجمّعة (`mass-awb` · v2) + حارس عدّ الصفحات |
 | `GET ?action=check_employee` · `POST register_pin` · `POST verify_employee` | Universal D1 Auth |
 | `GET ?action=log_logout` · `GET ?action=get_employees` | Universal D1 Auth |
-| `GET ?action=get_logs` · `get_logs_count` · `get_logs_export` | سجل العمليات القياسي |
+| `GET ?action=get_logs` · `get_logs_count` · `get_logs_export` | سجل العمليات القياسي. **من v2.17.0** `get_logs` بياخد `sortBy` (`date`·`time`·`employee`·`orderName`·`machine`·`result`) و`sortDir` (`asc`/`desc`) اختياريين — أي قيمة تانية = الافتراضي `timestamp DESC, id DESC` (نفس الترتيب القديم + كاسر تعادل). `limit`/`offset` بحراسة `Number.isFinite` |
 | `GET ?action=get_print_log` · `get_print_log_export` · `get_print_log_meta` | **(v2.13.0)** سجل الطباعة للهب من السيرفر (القسم تحت §PRINT-LOG) |
 | `POST ?action=print_summary` | **(v2.13.0)** عدد وآخر طباعة لأوردرات معيّنة — الطابور وحارس إعادة الطباعة |
 | `POST /precheck-whereabouts` | **(v2.10.0 · المسموح فاضي أو `Warehouse` من v2.11.0)** فحص عهدة الطرد قبل الطباعة: بياخد `orders:[{id,type}]` (حد أقصى ٢٥٠) وبيرجّع لكل أوردر `{verified, blocked, value, key, other}` — بيفحص **ميتافيلد ماكينة الأوردر بس** (`package_whereabouts_s1` لـ S1 · `_s2` لـ S2). **قراءة بحتة** — صفر كتابة وصفر D1. فشل شوبيفاي = `502` برسالة السبب |
 | `GET ?action=get_done_counts` | **(v2.9.0)** «اللي خلص النهارده / أمس» جاهز: أوردرات **مميزة** لكل يوم قاهرة (محسوب بـ Intl على Africa/Cairo — يتبع التوقيت الصيفي، من 2.9.1) في SQL واحد — `{ today, yesterday, counts:{today,yesterday} }`. التعريف: `type ∈ S1/S2/AWB` و`extra.result.status ≠ error`. قراءة بحتة، والهب (§HOME-DONE) بيقراه ولو مش موجود بيرجع لتصفيح `get_logs` |
-| `GET ?action=diag` | فحص ذاتي بدون كتابة — متغيرات · D1 · موظفين · OAuth · صلاحيات · Origin |
+| `GET ?action=diag` | فحص ذاتي بدون كتابة — متغيرات · D1 · موظفين · OAuth · صلاحيات · **(v2.17.0) «تطبيق شوبيفاي (Custom App)» و«شوبيفاي API version» (المطلوب · الفعلي) + `throttleStatus`/`actualQueryCost` كسطرين معلومة من غير `ok`** · بوسطة · Origin |
 | `GET ?action=get_config` | `WORKER_VERSION` — الواجهة بتقارنه بـ `MIN_WORKER_VERSION` |
 
 ## D1
@@ -891,12 +891,12 @@ git show 0f99338:Indexv-iframe.html
 
 | المهارة | الإصدار وقت آخر تعديل |
 |---|---|
-| ecommoda-worker-builder | v4.5.0 |
+| ecommoda-worker-builder | v4.6.1 |
 | ecommoda-order-lifecycle | v1.18.0 (Rule 9 — شكل صف `metafields_change`) |
 | ecommoda-constants | v6.5.0 (§1 API Version فقط — باقي البنود ماتراجعتش) |
 | shopify-graphql-helper | v3.4.0 (§1B ترقية 2026-10 فقط — باقي البنود ماتراجعتش) |
 
-آخر مطابقة: 27-12-2026 · `index.js` v2.16.0 (الواجهة المستقلة اتحذفت 18-11-2026 — مفيش `index.html` هنا)
+آخر مطابقة: 28-12-2026 · `index.js` v2.17.0 (الواجهة المستقلة اتحذفت 18-11-2026 — مفيش `index.html` هنا)
 🔴 معلّقة: — لا شيء
 🟡 حقل deprecated متساب عن قصد: `LineItem.fulfillableQuantity` في `INVOICE_QUERY` (`index.js` ~1968) — شغّال على 2026-10، الهجرة مش شرط للـ bump.
 
@@ -1071,6 +1071,8 @@ backoff على فشل شبكة/٤٢٩/٥xx، بدل محاولة واحدة بس
 - ~~**R6** — مفيش حارس لـ `WORKER_SECRET` الغايب~~ — اتضاف، و`diag` بيفحصه.
 - ~~**R12** — `compatibility_date` غير موحّد~~ — اتحرّك لـ 2026-09-03 بعد فحص
   الأعلام على الكود الفعلي (القسم فوق). **مش** «فاتساب» زي ما كان مكتوب هنا.
+
+آخر تحديث: 28-12-2026 — v2.17.0 (worker-builder v4.6.1: ترتيب `get_logs` server-side + حراسة `parseInt` · سطور الـ Custom App والـ API version و`queryCost` في `diag` بثابت `SHOPIFY_API_VERSION` واحد · حارس السر بشكل Step 8 · `OAUTH_MAX_ATTEMPTS` بالاسم · التشيك v3.2 — صفر تغيير في مسارات الطباعة)
 
 آخر تحديث: 27-12-2026 — v2.16.0 (Shopify Admin API `2026-01` → `2026-10` — رقم الإصدار بس)
 
