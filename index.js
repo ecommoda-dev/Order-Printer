@@ -1,9 +1,9 @@
 // ══════════════════════════════════════════════════════════════
 // §HEADER
 // Worker: order-printer-worker  (ecommoda-dev)
-// EcomModa — Order Printer (v2.15.0)
-// skills: worker-builder v4.5.0 · constants v6.4.0 · order-lifecycle v1.18.0 ·
-//         bosta-api-helper — 24-12-2026 (v2.15.0: worker-builder v4.5.0)
+// EcomModa — Order Printer (v2.16.0)
+// skills: worker-builder v4.5.0 · constants v6.5.0 · order-lifecycle v1.18.0 ·
+//         shopify-graphql-helper v3.4.0 · bosta-api-helper — 27-12-2026 (v2.16.0: API 2026-10 بس)
 //
 // Account: 762c353004e8472b20261fba273bfe8d
 // Subdomain: order-printer-worker.ecommoda-dev.workers.dev
@@ -32,6 +32,14 @@
 //   GET  ?action=get_print_log · get_print_log_export · get_print_log_meta   → (v2.13.0) سجل الطباعة من السيرفر
 //   POST ?action=print_summary → (v2.13.0) عدد/آخر طباعة لأوردرات معيّنة (الطابور وحارس إعادة الطباعة)
 //   GET  ?action=diag · get_config
+//
+// CHANGES (v2.16.0) — Shopify Admin API 2026-01 → 2026-10 (27-12-2026):
+//   - رقم الإصدار في URL الـ shopifyGQL بس (`ecommoda-constants` §1 · `shopify-graphql-helper`
+//     v3.4.0 §1B). 13 مستند GraphQL اتفحصوا على سكيما 2026-10 — كلهم سليمين، والأربع فلاتر
+//     ميتافيلد في `/orders` (manual_status · status_2_r_e) اتجرّبوا قراءة حية على 2026-10 ومفيش خطأ.
+//   - 🟡 `LineItem.fulfillableQuantity` (فاتورة S2) deprecated بس شغّال على 2026-10 — متساب.
+//   - `isPrepaid` (`!== 'fulfilled'`) مش gate على UNFULFILLED — FULFILLMENT_NOT_REQUIRED مايغيّرش سلوكه.
+//   - ✅ صفر تغيير في منطق تشغيلي.
 //
 // CHANGES (v2.14.0) — §PRINT-LOG — عمود «النتيجة» (طلب أحمد 24-12-2026):
 //   - `get_print_log` و`_export` بيرجّعوا `result` (success·warning·error·not_found·null)
@@ -295,7 +303,7 @@
 // §CONSTANTS
 // ══════════════════════════════════════════════════════════════
 const TOOL_NAME      = 'order_printer';
-const WORKER_VERSION = '2.15.0';
+const WORKER_VERSION = '2.16.0';
 
 const DATE_FROM   = '2026-04-01';
 
@@ -912,7 +920,7 @@ async function shopifyGQL(env, token, query, variables = {}, opName = 'shopify')
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     let resp, text;
     try {
-      resp = await fetch(`https://${env.SHOP_DOMAIN}/admin/api/2026-01/graphql.json`, {
+      resp = await fetch(`https://${env.SHOP_DOMAIN}/admin/api/2026-10/graphql.json`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': token },
         body:    JSON.stringify({ query, variables }),
