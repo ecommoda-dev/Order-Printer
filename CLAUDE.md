@@ -892,7 +892,7 @@ git show 0f99338:Indexv-iframe.html
 | المهارة | الإصدار وقت آخر تعديل |
 |---|---|
 | ecommoda-worker-builder | v4.6.1 |
-| ecommoda-html-builder | v10.7.0 (واجهة الهب `Order-Printer.html` — هب v1.119.0 · 28-12-2026 · 🟡 طابور الطباعة لسه مش على `EcoTable` — المانع في `CLAUDE.md` بتاع الهب) |
+| ecommoda-html-builder | v10.10.0 (واجهة الهب `Order-Printer.html` — هب v1.120.0 · 29-12-2026 · ✅ طابور الطباعة وإعادة الطباعة على `EcoTable` v1.1.0) |
 | ecommoda-order-lifecycle | v1.18.0 (Rule 9 — شكل صف `metafields_change`) |
 | ecommoda-constants | v6.5.0 (§1 API Version فقط — باقي البنود ماتراجعتش) |
 | shopify-graphql-helper | v3.4.0 (§1B ترقية 2026-10 فقط — باقي البنود ماتراجعتش) |
